@@ -26,21 +26,16 @@ class NotificationController extends Controller
         return response()->json(['unread_count' => $count]);
     }
 
-   public function markAllRead(Request $request)
-         {
-            Notification::where('user_id', $request->user()->id)
-             ->whereNull('read_at')
-             ->update([
-              'read_at' => now()
-            ]);
-
-            return response()->json([
-            'message' => 'Notifications marked as read'
-           ]);
-      }
-    public function markAllAsRead()
+    // Alias kept for cached/older callers. The notifications table only has
+    // is_read (no read_at column), so both names must use the same update.
+    public function markAllRead(Request $request)
     {
-        Notification::where('user_id', request()->user()->id)
+        return $this->markAllAsRead($request);
+    }
+
+    public function markAllAsRead(Request $request)
+    {
+        Notification::where('user_id', $request->user()->id)
             ->where('is_read', false)
             ->update(['is_read' => true]);
 

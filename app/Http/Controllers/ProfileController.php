@@ -20,7 +20,12 @@ class ProfileController extends Controller
             'name' => 'required|string|max:255',
             'phone' => 'nullable|string|max:20',
             'address' => 'nullable|string|max:500',
-            'avatar' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
+            // Laravel measures file sizes in kilobytes: 10240 KB = 10 MB.
+            'avatar' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:10240',
+        ], [
+            'avatar.max' => 'Profile picture must not exceed 10 MB.',
+            'avatar.image' => 'Profile picture must be a valid image file.',
+            'avatar.mimes' => 'Profile picture must be a JPEG, PNG, or GIF image.',
         ]);
 
         if ($validator->fails()) {
@@ -31,17 +36,17 @@ class ProfileController extends Controller
         $user->phone = $request->phone;
         $user->address = $request->address;
 
-        if ($request->hasFile('avatar')) {
-            try {
-                if ($user->avatar && str_starts_with($user->avatar, 'https://res.cloudinary.com/')) {
-                    cloudinary()->uploadApi()->destroy($this->extractCloudinaryPublicId($user->avatar));
-                }
+        $previousAvatar = null;
 
+        if ($request->hasFile('avatar')) {
+            $previousAvatar = $user->avatar;
+
+            try {
+                // Upload first so a failed upload never removes the current picture.
                 $uploadedFile = cloudinary()->uploadApi()->upload(
                     $request->file('avatar')->getRealPath(),
                     ['folder' => 'avatars']
                 );
-                $user->avatar = $uploadedFile['secure_url'];
             } catch (\Exception $e) {
                 return response()->json([
                     'error' => $e->getMessage(),
@@ -49,9 +54,21 @@ class ProfileController extends Controller
                     'file' => $e->getFile()
                 ], 500);
             }
+
+            $user->avatar = $uploadedFile['secure_url'];
         }
 
         $user->save();
+
+        // Clean up the old Cloudinary asset only after the new upload and the
+        // database update have both succeeded. Cleanup is best-effort.
+        if ($previousAvatar && str_starts_with($previousAvatar, 'https://res.cloudinary.com/')) {
+            try {
+                cloudinary()->uploadApi()->destroy($this->extractCloudinaryPublicId($previousAvatar));
+            } catch (\Exception $e) {
+                report($e);
+            }
+        }
 
         return response()->json([
             'message' => 'Profile updated successfully',

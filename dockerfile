@@ -1,5 +1,11 @@
 FROM php:8.4-fpm
 
+# Allow profile pictures up to 10 MB. post_max_size is larger so the
+# multipart form fields fit alongside the file. Read by the same PHP
+# runtime that serves the app via "php artisan serve" below.
+RUN printf 'upload_max_filesize = 10M\npost_max_size = 16M\n' \
+    > /usr/local/etc/php/conf.d/chattoshop-uploads.ini
+
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
     git \
