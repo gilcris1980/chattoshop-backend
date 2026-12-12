@@ -142,8 +142,23 @@ class OrderController extends Controller
                     $item['product']->decrement('stock', $item['quantity']);
                 }
 
-                $this->createNotification($request->user()->id, 'Order Placed', 'Your order #' . $order->id . ' has been placed successfully.', 'order');
-                $this->createNotification($sellerId, 'New Order', 'You have a new order #' . $order->id, 'order');
+                // $groupItems already holds this seller's products only, so no
+                // extra queries are needed and no other seller's item is exposed.
+                $summary = $this->orderSummary($groupItems);
+                $customerName = $this->customerName($request->user());
+
+                $this->createNotification(
+                    $request->user()->id,
+                    'Order placed',
+                    'Order #' . $order->id . ': Your order for ' . $summary . ' was placed successfully.',
+                    'order'
+                );
+                $this->createNotification(
+                    $sellerId,
+                    'New order received',
+                    'Order #' . $order->id . ': ' . $customerName . ' ordered ' . $summary . '.',
+                    'order'
+                );
 
                 $createdOrders[] = $order;
             }
@@ -247,18 +262,27 @@ class OrderController extends Controller
 
         if ($request->status !== $oldStatus) {
             $statusMessages = [
-                'processing' => 'Your order is being processed',
-                'shipped' => 'Your order has been shipped',
-                'delivered' => 'Your order has been delivered',
-                'completed' => 'Your order has been completed',
-                'cancelled' => 'Your order has been cancelled',
+                'processing' => 'is being processed',
+                'shipped' => 'has been shipped',
+                'delivered' => 'has been delivered',
+                'completed' => 'has been completed',
+                'cancelled' => 'has been cancelled',
             ];
 
             if (isset($statusMessages[$request->status])) {
+                // Eager-load once (two queries) instead of per-item product lookups.
+                $order->loadMissing('items.product');
+                $summary = $this->orderSummary(
+                    $order->items->map(fn ($item) => [
+                        'product' => $item->product,
+                        'quantity' => $item->quantity,
+                    ])->all()
+                );
+
                 $this->createNotification(
                     $order->user_id,
                     'Order Update',
-                    'Order #' . $order->id . ': ' . $statusMessages[$request->status],
+                    'Order #' . $order->id . ': ' . $summary . ' ' . $statusMessages[$request->status] . '.',
                     'order'
                 );
             }
@@ -327,6 +351,14 @@ class OrderController extends Controller
 
         $order->update(['status' => 'cancelled']);
 
+        $order->loadMissing('items.product');
+        $summary = $this->orderSummary(
+            $order->items->map(fn ($item) => [
+                'product' => $item->product,
+                'quantity' => $item->quantity,
+            ])->all()
+        );
+
         foreach ($order->items as $item) {
             $item->product->increment('stock', $item->quantity);
         }
@@ -334,7 +366,7 @@ class OrderController extends Controller
         $this->createNotification(
             $order->user_id,
             'Order Cancelled',
-            'Order #' . $order->id . ' has been cancelled',
+            'Order #' . $order->id . ': ' . $summary . ' has been cancelled.',
             'order'
         );
 
@@ -393,6 +425,41 @@ class OrderController extends Controller
                 'file' => $e->getFile()
             ], 500);
         }
+    }
+
+    // First product name + quantity, then a count of any additional distinct
+    // products. Items are already loaded by the caller, so this adds no queries.
+    private function orderSummary(array $items): string
+    {
+        if (count($items) === 0) {
+            return 'your items';
+        }
+
+        $first = $items[0];
+        $name = trim((string) ($first['product']->name ?? ''));
+        $name = $name !== '' ? $name : 'item';
+        $quantity = (int) ($first['quantity'] ?? 1);
+        $summary = $name . ' × ' . $quantity;
+
+        $distinct = count(array_unique(array_map(
+            fn ($item) => $item['product']->id,
+            $items
+        )));
+
+        if ($distinct > 1) {
+            $extra = $distinct - 1;
+            $summary .= ' and ' . $extra . ' more ' . ($extra === 1 ? 'item' : 'items');
+        }
+
+        return $summary;
+    }
+
+    // Only the display name is used; email, phone and address are never included.
+    private function customerName($user): string
+    {
+        $name = trim((string) ($user->name ?? ''));
+
+        return $name !== '' ? $name : 'A customer';
     }
 
     private function createNotification($userId, $title, $message, $type)

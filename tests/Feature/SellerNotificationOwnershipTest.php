@@ -131,8 +131,14 @@ class SellerNotificationOwnershipTest extends TestCase
         $this->assertSame(1, Notification::where('user_id', $customer->id)->count());
         $this->assertDatabaseHas('notifications', [
             'user_id' => $sellerA->id,
-            'title' => 'New Order',
-            'message' => 'You have a new order #' . $order->id,
+            'title' => 'New order received',
+            'message' => 'Order #' . $order->id . ': ' . $customer->name . ' ordered Seller A Lamp × 1.',
+            'is_read' => false,
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $customer->id,
+            'title' => 'Order placed',
+            'message' => 'Order #' . $order->id . ': Your order for Seller A Lamp × 1 was placed successfully.',
             'is_read' => false,
         ]);
     }
@@ -167,6 +173,19 @@ class SellerNotificationOwnershipTest extends TestCase
                 $order->items->first()->product->seller_id,
                 $order->items->first()->product->seller->id
             );
+        }
+
+        // Each seller's notification names only their own product.
+        $sellerAMessage = Notification::where('user_id', $sellerA->id)->firstOrFail()->message;
+        $sellerBMessage = Notification::where('user_id', $sellerB->id)->firstOrFail()->message;
+        $this->assertStringContainsString('Seller A Widget × 1', $sellerAMessage);
+        $this->assertStringNotContainsString('Seller B Widget', $sellerAMessage);
+        $this->assertStringContainsString('Seller B Widget × 2', $sellerBMessage);
+        $this->assertStringNotContainsString('Seller A Widget', $sellerBMessage);
+
+        // Customer notifications describe their own orders with order references.
+        foreach (Notification::where('user_id', $customer->id)->get() as $notification) {
+            $this->assertMatchesRegularExpression('/^Order #\d+: /', $notification->message);
         }
     }
 
@@ -248,5 +267,67 @@ class SellerNotificationOwnershipTest extends TestCase
             ->assertJsonFragment(['title' => 'Admin'])
             ->assertJsonMissing(['title' => 'Seller'])
             ->assertJsonMissing(['title' => 'Customer']);
+    }
+
+    public function test_multi_product_order_message_uses_first_product_and_additional_count(): void
+    {
+        $seller = $this->makeUser('summary-seller@example.com', 'seller', 'approved');
+        $customer = $this->makeUser('summary-customer@example.com', 'customer');
+        $speaker = $this->makeProduct($seller, 'Speaker');
+        $cable = $this->makeProduct($seller, 'Cable');
+        $case = $this->makeProduct($seller, 'Case');
+
+        Sanctum::actingAs($customer);
+
+        $this->postJson('/api/orders', [
+            'items' => [
+                ['product_id' => $speaker->id, 'quantity' => 2],
+                ['product_id' => $cable->id, 'quantity' => 1],
+                ['product_id' => $case->id, 'quantity' => 1],
+            ],
+            'shipping_address' => '1 Test Street',
+        ])->assertStatus(201);
+
+        $message = Notification::where('user_id', $seller->id)->firstOrFail()->message;
+        $this->assertStringContainsString('Speaker × 2 and 2 more items', $message);
+        $this->assertStringNotContainsString('Cable ×', $message);
+        $this->assertStringNotContainsString($customer->email, $message);
+    }
+
+    public function test_status_and_cancellation_messages_include_product_names(): void
+    {
+        $seller = $this->makeUser('status-seller@example.com', 'seller', 'approved');
+        $customer = $this->makeUser('status-customer@example.com', 'customer');
+        $product = $this->makeProduct($seller, 'Speaker');
+
+        Sanctum::actingAs($customer);
+        $this->postJson('/api/orders', [
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'shipping_address' => '1 Test Street',
+        ])->assertStatus(201);
+
+        $order = Order::firstOrFail();
+
+        Sanctum::actingAs($seller);
+        $this->putJson('/api/orders/' . $order->id . '/status', ['status' => 'processing'])
+            ->assertOk();
+
+        $statusMessage = Notification::where('user_id', $customer->id)
+            ->where('title', 'Order Update')->firstOrFail()->message;
+        $this->assertStringContainsString('Speaker × 1 is being processed.', $statusMessage);
+
+        // Use a second pending order: the first is already processing and cannot be cancelled.
+        Sanctum::actingAs($customer);
+        $this->postJson('/api/orders', [
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'shipping_address' => '1 Test Street',
+        ])->assertStatus(201);
+        $secondOrder = Order::orderBy('id', 'desc')->firstOrFail();
+
+        $this->postJson('/api/orders/' . $secondOrder->id . '/cancel')->assertOk();
+
+        $cancelMessage = Notification::where('user_id', $customer->id)
+            ->where('title', 'Order Cancelled')->firstOrFail()->message;
+        $this->assertStringContainsString('Speaker × 1 has been cancelled.', $cancelMessage);
     }
 }
