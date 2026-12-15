@@ -66,7 +66,13 @@ class OrderController extends Controller
             'items' => 'required|array|min:1',
             'items.*.product_id' => 'required|exists:products,id',
             'items.*.quantity' => 'required|integer|min:1',
-            'shipping_address' => 'required|string',
+            // phone is optional on the wire so a customer can still check out
+            // without it, but when present it is validated as a string (keeps
+            // leading zeroes) and never overwrites a saved profile value when
+            // empty/blank — see the isDirty() guard below.
+            'phone' => 'nullable|string|max:20',
+            // Align address length with ProfileController (max 500 chars).
+            'shipping_address' => 'required|string|max:500',
             'notes' => 'nullable|string',
         ]);
 
@@ -126,6 +132,7 @@ class OrderController extends Controller
                     'user_id' => $request->user()->id,
                     'total_amount' => $totalAmount,
                     'shipping_address' => $request->shipping_address,
+                    'shipping_phone' => $request->phone,
                     'payment_method' => 'cod',
                     'notes' => $request->notes,
                     'status' => 'pending',
@@ -161,6 +168,23 @@ class OrderController extends Controller
                 );
 
                 $createdOrders[] = $order;
+            }
+
+            // Synchronize the authenticated customer's profile with the
+            // checkout shipping information, atomically with the order
+            // creation. This runs once (not per seller) and only touches the
+            // authenticated user's own phone and address. If the transaction
+            // rolls back for any reason (stock failure, order creation error,
+            // etc.), this profile update rolls back too.
+            $user = $request->user();
+            if ($request->filled('phone')) {
+                $user->phone = $request->phone;
+            }
+            if ($request->filled('shipping_address')) {
+                $user->address = $request->shipping_address;
+            }
+            if ($user->isDirty()) {
+                $user->save();
             }
 
             return $createdOrders;

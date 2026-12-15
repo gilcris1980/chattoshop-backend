@@ -10,7 +10,7 @@ class Order extends Model
 {
     protected $fillable = [
         'user_id', 'total_amount', 'status', 
-        'shipping_address', 'payment_method', 'notes'
+        'shipping_address', 'shipping_phone', 'payment_method', 'notes'
     ];
 
     protected $casts = [

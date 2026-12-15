@@ -62,6 +62,7 @@ class AdminOrderArchiveTest extends TestCase
             $table->decimal('total_amount', 10, 2);
             $table->enum('status', ['pending', 'processing', 'shipped', 'delivered', 'completed', 'cancelled'])->default('pending');
             $table->text('shipping_address')->nullable();
+            $table->string('shipping_phone', 20)->nullable();
             $table->string('payment_method')->default('cod');
             $table->text('notes')->nullable();
             $table->timestamp('archived_at')->nullable();
