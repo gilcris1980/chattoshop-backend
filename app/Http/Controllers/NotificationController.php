@@ -42,6 +42,31 @@ class NotificationController extends Controller
         return response()->json(['message' => 'All notifications marked as read']);
     }
 
+    /**
+     * Mark a single notification as read.
+     *
+     * Ownership is enforced by scoping the lookup to the authenticated user's
+     * notifications, so a user can never mark another user's notification as read.
+     * Only the is_read column is touched — no order, stock, payment, shipping or
+     * profile data is modified, and the record is never deleted.
+     */
+    public function markAsRead(Request $request, $id)
+    {
+        $notification = Notification::where('user_id', $request->user()->id)
+            ->findOrFail($id);
+
+        // Idempotent: an already-read notification is left untouched so repeated
+        // clicks never change state or decrement the count again.
+        if (!$notification->is_read) {
+            $notification->update(['is_read' => true]);
+        }
+
+        return response()->json([
+            'message' => 'Notification marked as read',
+            'unread_count' => $request->user()->unreadNotifications()->count(),
+        ]);
+    }
+
     public function destroy($id)
     {
         $notification = Notification::where('user_id', request()->user()->id)

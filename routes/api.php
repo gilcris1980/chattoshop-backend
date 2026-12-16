@@ -201,6 +201,9 @@ Route::middleware(['auth:sanctum', 'verified'])->group(function () {
 
     Route::post('/notifications/read-all', [NotificationController::class, 'markAllAsRead']);
 
+    // Mark an individual notification as read (ownership enforced in controller).
+    Route::post('/notifications/{id}/read', [NotificationController::class, 'markAsRead']);
+
     Route::delete('/notifications/{id}', [NotificationController::class, 'destroy']);
 
     /*
