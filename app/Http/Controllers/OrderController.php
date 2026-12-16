@@ -6,12 +6,21 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\Notification;
+use App\Services\FcmService;
+use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class OrderController extends Controller
 {
+    protected $fcm;
+
+    public function __construct(FcmService $fcm)
+    {
+        $this->fcm = $fcm;
+    }
     public function index(Request $request)
     {
         $user = $request->user();
@@ -121,6 +130,7 @@ class OrderController extends Controller
 
         $orders = DB::transaction(function () use ($request, $sellerGroups) {
             $createdOrders = [];
+            $pushNotifications = [];
 
             foreach ($sellerGroups as $sellerId => $groupItems) {
                 $totalAmount = 0;
@@ -167,6 +177,14 @@ class OrderController extends Controller
                     'order'
                 );
 
+                // Queue push notifications to send after the transaction commits.
+                $pushNotifications[] = [
+                    'order' => $order,
+                    'seller_id' => $sellerId,
+                    'summary' => $summary,
+                    'customer_name' => $customerName,
+                ];
+
                 $createdOrders[] = $order;
             }
 
@@ -187,11 +205,51 @@ class OrderController extends Controller
                 $user->save();
             }
 
-            return $createdOrders;
+            return [$createdOrders, $pushNotifications];
         });
 
+        [$createdOrders, $pushNotifications] = $orders;
+
+        // Send push notifications only after the DB transaction has committed.
+        // Push failures are swallowed so they never cause the order to fail.
+        try {
+            foreach ($pushNotifications as $push) {
+                $orderData = [
+                    'order_id' => (string) $push['order']->id,
+                    'type' => 'order',
+                ];
+
+                // Customer confirmation push.
+                $result = $this->fcm->sendToUser(
+                    $push['order']->user,
+                    [
+                        'title' => 'Order placed',
+                        'body' => 'Your order for ' . $push['summary'] . ' was placed successfully.',
+                    ],
+                    $orderData
+                );
+                $this->fcm->removeInvalidTokens($push['order']->user, $result['invalid_tokens'] ?? []);
+
+                // Seller new-order push.
+                $seller = \App\Models\User::find($push['seller_id']);
+                if ($seller) {
+                    $result = $this->fcm->sendToUser(
+                        $seller,
+                        [
+                            'title' => 'New order received',
+                            'body' => $push['customer_name'] . ' ordered ' . $push['summary'] . '.',
+                        ],
+                        $orderData
+                    );
+                    $this->fcm->removeInvalidTokens($seller, $result['invalid_tokens'] ?? []);
+                }
+            }
+        } catch (Exception $e) {
+            Log::warning('FCM new-order push failed: ' . $e->getMessage());
+        }
+
         $orders = Order::with(['user', 'items.product'])
-            ->whereIn('id', array_map(fn($order) => $order->id, $orders))
+            ->whereIn('id', array_map(fn($order) => $order->id, $createdOrders))
             ->orderBy('id')
             ->get();
 
@@ -309,6 +367,24 @@ class OrderController extends Controller
                     'Order #' . $order->id . ': ' . $summary . ' ' . $statusMessages[$request->status] . '.',
                     'order'
                 );
+
+                // Push notification to the customer on status change.
+                try {
+                    $result = $this->fcm->sendToUser(
+                        $order->user,
+                        [
+                            'title' => 'Order ' . ucfirst($request->status),
+                            'body' => 'Order #' . $order->id . ': ' . $summary . ' ' . $statusMessages[$request->status] . '.',
+                        ],
+                        [
+                            'order_id' => (string) $order->id,
+                            'type' => 'order_status',
+                        ]
+                    );
+                    $this->fcm->removeInvalidTokens($order->user, $result['invalid_tokens'] ?? []);
+                } catch (Exception $e) {
+                    Log::warning('FCM status-change push failed: ' . $e->getMessage());
+                }
             }
 
             if ($request->status === 'cancelled') {
@@ -393,6 +469,49 @@ class OrderController extends Controller
             'Order #' . $order->id . ': ' . $summary . ' has been cancelled.',
             'order'
         );
+
+        // Push notification on cancellation.
+        try {
+            $orderData = [
+                'order_id' => (string) $order->id,
+                'type' => 'order_status',
+            ];
+
+            if ($isOwner) {
+                // Customer cancelled: notify affected sellers.
+                $sellerIds = $order->items
+                    ->map(fn ($item) => $item->product->seller_id)
+                    ->unique();
+
+                foreach ($sellerIds as $sellerId) {
+                    $seller = \App\Models\User::find($sellerId);
+                    if ($seller) {
+                        $result = $this->fcm->sendToUser(
+                            $seller,
+                            [
+                                'title' => 'Order cancelled',
+                                'body' => 'Order #' . $order->id . ': ' . $summary . ' has been cancelled by the customer.',
+                            ],
+                            $orderData
+                        );
+                        $this->fcm->removeInvalidTokens($seller, $result['invalid_tokens'] ?? []);
+                    }
+                }
+            } else {
+                // Seller cancelled: notify the customer.
+                $result = $this->fcm->sendToUser(
+                    $order->user,
+                    [
+                        'title' => 'Order cancelled',
+                        'body' => 'Order #' . $order->id . ': ' . $summary . ' has been cancelled by the seller.',
+                    ],
+                    $orderData
+                );
+                $this->fcm->removeInvalidTokens($order->user, $result['invalid_tokens'] ?? []);
+            }
+        } catch (Exception $e) {
+            Log::warning('FCM cancellation push failed: ' . $e->getMessage());
+        }
 
         return response()->json(['message' => 'Order cancelled successfully']);
     }

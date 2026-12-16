@@ -35,4 +35,13 @@ return [
         ],
     ],
 
+    'fcm' => [
+        'project_id' => env('FCM_PROJECT_ID'),
+        'private_key' => env('FCM_PRIVATE_KEY'),
+        'client_email' => env('FCM_CLIENT_EMAIL'),
+        // Path to a service account JSON file (e.g. a Render secret file).
+        // Takes precedence over FCM_PRIVATE_KEY / FCM_CLIENT_EMAIL when set.
+        'google_application_credentials' => env('GOOGLE_APPLICATION_CREDENTIALS'),
+    ],
+
 ];

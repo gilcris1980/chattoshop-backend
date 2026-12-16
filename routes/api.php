@@ -9,6 +9,7 @@ use App\Http\Controllers\OrderController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\CartController;
+use App\Http\Controllers\DeviceTokenController;
 
 /*
 |--------------------------------------------------------------------------
@@ -205,6 +206,21 @@ Route::middleware(['auth:sanctum', 'verified'])->group(function () {
     Route::post('/notifications/{id}/read', [NotificationController::class, 'markAsRead']);
 
     Route::delete('/notifications/{id}', [NotificationController::class, 'destroy']);
+
+    /*
+    |--------------------------------------------------------------------------
+    | FCM DEVICE TOKENS
+    |--------------------------------------------------------------------------
+    */
+
+    // Register an FCM device token for the authenticated user only.
+    Route::post('/device-tokens/register', [DeviceTokenController::class, 'register']);
+
+    // Remove a specific device token for the authenticated user.
+    Route::delete('/device-tokens/remove', [DeviceTokenController::class, 'remove']);
+
+    // Remove all device tokens for the authenticated user (logout / account switch).
+    Route::delete('/device-tokens', [DeviceTokenController::class, 'removeAll']);
 
     /*
     |--------------------------------------------------------------------------
